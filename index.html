@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Particle Controller</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+        #ui { position: absolute; top: 20px; left: 20px; color: white; pointer-events: none; text-shadow: 2px 2px 4px #000; }
+        video { position: absolute; bottom: 10px; right: 10px; width: 200px; border-radius: 10px; opacity: 0.6; transform: scaleX(-1); }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>Hand Gesture Particles</h1>
+        <p>Pinch: Scale System | Palm Move: Change Colors</p>
+        <p>Close Fist: Change Shape</p>
+        <p id="current-shape">Current: Sphere</p>
+    </div>
+
+    <!-- Hidden Video for Tracking -->
+    <video id="input_video"></video>
+
+    <!-- Load Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- CONFIG & CONSTANTS ---
+        const PARTICLE_COUNT = 15000;
+        const SHAPES = ['sphere', 'heart', 'saturn', 'flower', 'fireworks'];
+        let currentShapeIndex = 0;
+        let lerpFactor = 0.05;
+        let targetScale = 1;
+
+        // --- THREE.JS SETUP ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        camera.position.z = 5;
+
+        // Particles Setup
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+        const targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+        for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+            positions[i] = (Math.random() - 0.5) * 10;
+            targetPositions[i] = positions[i];
+            colors[i] = Math.random();
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: 0.03,
+            vertexColors: true,
+            transparent: true,
+            blending: THREE.AdditiveBlending
+        });
+
+        const particleSystem = new THREE.Points(geometry, material);
+        scene.add(particleSystem);
+
+        // --- SHAPE GENERATORS ---
+        function updateTargets(shape) {
+            const pos = targetPositions;
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                let x, y, z;
+
+                if (shape === 'sphere') {
+                    const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                    const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                    x = Math.cos(theta) * Math.sin(phi);
+                    y = Math.sin(theta) * Math.sin(phi);
+                    z = Math.cos(phi);
+                } 
+                else if (shape === 'heart') {
+                    const t = (i / PARTICLE_COUNT) * Math.PI * 2;
+                    x = 0.16 * Math.pow(Math.sin(t), 3);
+                    y = 0.13 * Math.cos(t) - 0.05 * Math.cos(2*t) - 0.02 * Math.cos(3*t) - 0.01 * Math.cos(4*t);
+                    z = (Math.random() - 0.5) * 0.1;
+                    x *= 6; y *= 6; // Scale up
+                }
+                else if (shape === 'saturn') {
+                    if (i < PARTICLE_COUNT * 0.4) { // Planet
+                        const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.4));
+                        const theta = Math.sqrt(PARTICLE_COUNT * 0.4 * Math.PI) * phi;
+                        x = Math.cos(theta) * Math.sin(phi) * 0.8;
+                        y = Math.sin(theta) * Math.sin(phi) * 0.8;
+                        z = Math.cos(phi) * 0.8;
+                    } else { // Rings
+                        const angle = Math.random() * Math.PI * 2;
+                        const radius = 1.2 + Math.random() * 0.8;
+                        x = Math.cos(angle) * radius;
+                        z = Math.sin(angle) * radius;
+                        y = (Math.random() - 0.5) * 0.1;
+                    }
+                }
+                else if (shape === 'flower') {
+                    const t = (i / PARTICLE_COUNT) * Math.PI * 2;
+                    const r = 2 * Math.cos(5 * t);
+                    x = r * Math.cos(t);
+                    y = r * Math.sin(t);
+                    z = (Math.random() - 0.5) * 0.5;
+                }
+                else if (shape === 'fireworks') {
+                    const radius = Math.random() * 3;
+                    const theta = Math.random() * Math.PI * 2;
+                    const phi = Math.random() * Math.PI;
+                    x = radius * Math.sin(phi) * Math.cos(theta);
+                    y = radius * Math.sin(phi) * Math.sin(theta);
+                    z = radius * Math.cos(phi);
+                }
+
+                pos[i3] = x;
+                pos[i3+1] = y;
+                pos[i3+2] = z;
+            }
+        }
+
+        // --- HAND TRACKING LOGIC ---
+        const videoElement = document.getElementById('input_video');
+        let lastFistState = false;
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+
+                // 1. Position Control (Palm center)
+                const palmX = (landmarks[9].x - 0.5) * 10;
+                const palmY = (0.5 - landmarks[9].y) * 10;
+                particleSystem.position.set(palmX, palmY, 0);
+
+                // 2. Color Change (Based on X/Y position)
+                const colorAttr = geometry.attributes.color;
+                for (let i = 0; i < PARTICLE_COUNT * 3; i += 3) {
+                    colorAttr.array[i] = landmarks[9].x; // Red
+                    colorAttr.array[i+1] = landmarks[9].y; // Green
+                    colorAttr.array[i+2] = 1 - landmarks[9].x; // Blue
+                }
+                colorAttr.needsUpdate = true;
+
+                // 3. Pinch Expansion (Distance between Thumb Tip and Index Tip)
+                const thumb = landmarks[4];
+                const index = landmarks[8];
+                const distance = Math.sqrt(Math.pow(thumb.x - index.x, 2) + Math.pow(thumb.y - index.y, 2));
+                targetScale = distance * 10;
+
+                // 4. Shape Switching (Detect Fist)
+                // If middle finger tip is lower than middle finger base
+                const isFist = landmarks[12].y > landmarks[9].y;
+                if (isFist && !lastFistState) {
+                    currentShapeIndex = (currentShapeIndex + 1) % SHAPES.length;
+                    updateTargets(SHAPES[currentShapeIndex]);
+                    document.getElementById('current-shape').innerText = `Current: ${SHAPES[currentShapeIndex].toUpperCase()}`;
+                }
+                lastFistState = isFist;
+            }
+        }
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        hands.onResults(onResults);
+
+        const cameraFeed = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        cameraFeed.start();
+
+        // --- ANIMATION LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Smoothly move particles to target positions
+            const posAttr = geometry.attributes.position;
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                posAttr.array[i] += (targetPositions[i] - posAttr.array[i]) * lerpFactor;
+            }
+            posAttr.needsUpdate = true;
+
+            // Smoothly scale
+            particleSystem.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.1);
+
+            // Rotate slightly for depth
+            particleSystem.rotation.y += 0.005;
+
+            renderer.render(scene, camera);
+        }
+
+        updateTargets('sphere');
+        animate();
+
+        // Handle Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+    </script>
+</body>
+</html>
